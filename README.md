@@ -137,7 +137,9 @@ The workflow syncs these objects onto the EC2 host over its instance role before
 
 The `.env` file and all model weights must exist before deployment; the workflow reports each missing file separately. Keep `.env` private and ensure each model filename matches exactly.
 
-The workflow binds the app to `127.0.0.1:5002` on EC2, mounts model files read-only, and keeps data under `data/`. Put a TLS reverse proxy on the instance or in its private network and configure it to forward to that loopback port. The workflow waits for the container health check and restores the previous container if deployment fails.
+The deployment workflow publishes port `5002` on the EC2 host so the app can be reached by public IP. In the EC2 security group, add an inbound TCP `5002` rule with **Source = My IP** (your current public IP as `/32`); do not allow `0.0.0.0/0`. Then open `http://<EC2-PUBLIC-IP>:5002` and sign in with the `.env` credentials.
+
+This direct-IP option uses plain HTTP. Basic-auth credentials and uploaded videos are not encrypted in transit, so use it only for temporary testing on a trusted network. For production access, use a domain with HTTPS through a TLS reverse proxy or load balancer, and limit the EC2 security group to that proxy. The workflow mounts model files read-only, keeps data under `data/`, waits for the container health check, and restores the previous container if deployment fails.
 
 ## Configuration
 

@@ -140,7 +140,7 @@ jobs:
             --name "$app_name" \
             --restart unless-stopped \
             --env-file "$config_dir/.env" \
-            --publish 127.0.0.1:5002:5002 \
+            --publish 5002:5002 \
             --mount "type=bind,source=$config_dir/models,target=/models,readonly" \
             --mount "type=bind,source=$config_dir/data,target=/data" \
             --env DETECTION_MODEL_PATH=/models/detection_best.pt \
