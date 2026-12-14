@@ -94,7 +94,7 @@ jobs:
           chown 10001:10001 "$config_dir/data" "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
 
           # Keep credentials and large model weights outside the app image/repository.
-          aws s3 sync "s3://${DEPLOY_ASSETS_BUCKET}/sperm-quality-app/" "$config_dir/" --only-show-errors
+          aws s3 sync "s3://${DEPLOY_ASSETS_BUCKET}/" "$config_dir/" --only-show-errors
           chmod 600 "$config_dir/.env" 2>/dev/null || true
 
           missing=0
