@@ -1,0 +1,178 @@
+name: Build and deploy to EC2
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-ec2
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ secrets.ECR_REPOSITORY }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy through AWS Systems Manager
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]
+          [[ "$ECR_REPOSITORY" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+
+          image="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          command_file="$RUNNER_TEMP/ssm-deploy-command.sh"
+          {
+            printf 'export AWS_REGION=%q\n' "$AWS_REGION"
+            printf 'export ECR_REGISTRY=%q\n' "$ECR_REGISTRY"
+            printf 'export IMAGE=%q\n' "$image"
+            cat <<'REMOTE_SCRIPT'
+          set -Eeuo pipefail
+          app_name=sperm-quality-app
+          previous_name=sperm-quality-app-previous
+          config_dir=/opt/sperm-quality-app
+          previous_exists=0
+
+          if [[ ! -f "$config_dir/.env" || ! -d "$config_dir/models" || ! -d "$config_dir/data" ]]; then
+            echo "Expected .env, models/, and data/ under $config_dir" >&2
+            exit 1
+          fi
+
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          docker pull "$IMAGE"
+
+          rollback() {
+            docker rm -f "$app_name" >/dev/null 2>&1 || true
+            if [[ "$previous_exists" -eq 1 ]]; then
+              docker rename "$previous_name" "$app_name"
+              docker start "$app_name"
+            fi
+          }
+
+          docker rm -f "$previous_name" >/dev/null 2>&1 || true
+          if docker inspect "$app_name" >/dev/null 2>&1; then
+            docker stop --time 30 "$app_name"
+            docker rename "$app_name" "$previous_name"
+            previous_exists=1
+          fi
+
+          if ! docker run --detach \
+            --name "$app_name" \
+            --restart unless-stopped \
+            --env-file "$config_dir/.env" \
+            --publish 127.0.0.1:5002:5002 \
+            --mount "type=bind,source=$config_dir/models,target=/models,readonly" \
+            --mount "type=bind,source=$config_dir/data,target=/data" \
+            --env DETECTION_MODEL_PATH=/models/detection_best.pt \
+            --env MASKRCNN_MODEL_PATH=/models/maskrcnn_sperm_latest.pth \
+            --env HNK_MODEL_PATH=/models/HNT_best.pt \
+            --env UPLOAD_DIR=/data/uploads \
+            --env OUTPUT_DIR=/data/outputs \
+            --env YOLO_CONFIG_DIR=/data/ultralytics \
+            "$IMAGE"; then
+            rollback
+            exit 1
+          fi
+
+          for attempt in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Status}}' "$app_name" 2>/dev/null || true)
+            health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$app_name" 2>/dev/null || true)
+            if [[ "$state" == running && "$health" == healthy ]]; then
+              docker rm "$previous_name" >/dev/null 2>&1 || true
+              echo "Deployment healthy: $IMAGE"
+              exit 0
+            fi
+            if [[ "$state" != running || "$health" == unhealthy ]]; then
+              docker logs "$app_name" >&2 || true
+              rollback
+              exit 1
+            fi
+            sleep 5
+          done
+
+          docker logs "$app_name" >&2 || true
+          rollback
+          echo "Container did not become healthy before the deployment timeout" >&2
+          exit 1
+          REMOTE_SCRIPT
+          } > "$command_file"
+
+          parameters=$(jq -nc --rawfile command "$command_file" '{commands: [$command]}')
+          send_result=$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --targets 'Key=tag:Application,Values=sperm-quality-app' \
+            --parameters "$parameters" \
+            --timeout-seconds 900 \
+            --max-concurrency 1 \
+            --max-errors 0 \
+            --comment "Deploy ${IMAGE_TAG}" \
+            --query '{CommandId:Command.CommandId,TargetCount:Command.TargetCount}' \
+            --output json)
+          command_id=$(jq -r '.CommandId' <<< "$send_result")
+          target_count=$(jq -r '.TargetCount' <<< "$send_result")
+          if [[ "$target_count" != 1 ]]; then
+            echo "Expected exactly one EC2 instance tagged Application=sperm-quality-app; AWS targeted $target_count." >&2
+            exit 1
+          fi
+
+          for attempt in $(seq 1 90); do
+            invocations=$(aws ssm list-command-invocations --command-id "$command_id" --details --output json)
+            count=$(jq '.CommandInvocations | length' <<< "$invocations")
+            if [[ "$count" -gt 1 ]]; then
+              echo "Expected one EC2 target tagged Application=sperm-quality-app; found $count" >&2
+              exit 1
+            fi
+            if [[ "$count" -eq 1 ]]; then
+              status=$(jq -r '.CommandInvocations[0].Status' <<< "$invocations")
+              case "$status" in
+                Success)
+                  echo "Deployment succeeded on the SSM managed EC2 instance."
+                  exit 0
+                  ;;
+                Failed|Cancelled|TimedOut|Cancelling)
+                  jq -r '.CommandInvocations[0] | "SSM deployment status: \(.Status) (\(.StatusDetails))\n\(.CommandPlugins[]?.Output // "")"' <<< "$invocations"
+                  exit 1
+                  ;;
+              esac
+            fi
+            sleep 5
+          done
+
+          echo "Timed out waiting for the SSM deployment command." >&2
+          exit 1

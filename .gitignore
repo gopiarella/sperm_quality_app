@@ -1,0 +1,14 @@
+.venv/
+venv/
+sperm1_venv/
+__pycache__/
+*.py[cod]
+.env
+*.pt
+*.pth
+uploads/*
+!uploads/.gitkeep
+outputs/*
+!outputs/.gitkeep
+logs/
+*.log

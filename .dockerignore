@@ -1,0 +1,45 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Version control and editor state
+.git
+.git/**
+.vscode
+.idea
+*.swp
+*.swo
+
+# Python environments and generated files
+.venv
+venv
+sperm1_venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Model weights are mounted into /models at runtime, never copied into the image
+*.pt
+*.pth
+*.onnx
+*.safetensors
+
+# Runtime data, videos, and logs
+uploads
+outputs
+logs
+*.log
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+
+# Training and test artifacts
+test_*
+example_output
+example_analysis.py
