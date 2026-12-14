@@ -86,8 +86,23 @@ jobs:
           config_dir=/opt/sperm-quality-app
           previous_exists=0
 
-          if [ ! -f "$config_dir/.env" ] || [ ! -d "$config_dir/models" ] || [ ! -d "$config_dir/data" ]; then
-            echo "Expected .env, models/, and data/ under $config_dir" >&2
+          # Data is persistent writable runtime storage; create it on first deploy.
+          mkdir -p "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
+          chown 10001:10001 "$config_dir/data" "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
+
+          missing=0
+          if [ ! -f "$config_dir/.env" ]; then
+            echo "Missing required deployment config: $config_dir/.env (must define APP_AUTH_USERNAME and APP_AUTH_PASSWORD)." >&2
+            missing=1
+          fi
+          for model in detection_best.pt maskrcnn_sperm_latest.pth HNT_best.pt; do
+            if [ ! -f "$config_dir/models/$model" ]; then
+              echo "Missing required model file: $config_dir/models/$model" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Prepare .env and all three model files under $config_dir, then rerun deployment." >&2
             exit 1
           fi
 

@@ -82,7 +82,9 @@ Before the first deployment, install Docker and AWS CLI on the EC2 instance and 
 
 - `.env` containing `APP_AUTH_USERNAME`, a unique `APP_AUTH_PASSWORD` (16+ characters), and any deployment-specific settings.
 - `models/` containing `detection_best.pt`, `maskrcnn_sperm_latest.pth`, and `HNT_best.pt`.
-- A writable `data/` directory owned by UID 10001 (the container user).
+- The workflow creates `data/uploads/`, `data/outputs/`, and `data/ultralytics/` and assigns them to UID 10001 (the container user).
+
+The `.env` file and all model weights must exist before deployment; the workflow reports each missing file separately. Keep `.env` private and ensure each model filename matches exactly.
 
 The workflow binds the app to `127.0.0.1:5002` on EC2, mounts model files read-only, and keeps data under `data/`. Put a TLS reverse proxy on the instance or in its private network and configure it to forward to that loopback port. The workflow waits for the container health check and restores the previous container if deployment fails.
 
