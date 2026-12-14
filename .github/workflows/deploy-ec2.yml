@@ -89,6 +89,10 @@ jobs:
           config_dir=/opt/sperm-quality-app
           previous_exists=0
 
+          echo "EC2 resource snapshot before deployment:"
+          df -h / /var/lib/docker 2>/dev/null || df -h / || true
+          free -h 2>/dev/null || true
+
           # Data is persistent writable runtime storage; create it on first deploy.
           mkdir -p "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
           chown 10001:10001 "$config_dir/data" "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
@@ -115,7 +119,7 @@ jobs:
 
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-          docker pull "$IMAGE"
+          docker pull --quiet "$IMAGE"
 
           rollback() {
             docker rm -f "$app_name" >/dev/null 2>&1 || true
@@ -154,19 +158,25 @@ jobs:
             state=$(docker inspect --format '{{.State.Status}}' "$app_name" 2>/dev/null || true)
             health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$app_name" 2>/dev/null || true)
             if [ "$state" = running ] && [ "$health" = healthy ]; then
+              previous_image=$(docker inspect --format '{{.Image}}' "$previous_name" 2>/dev/null || true)
               docker rm "$previous_name" >/dev/null 2>&1 || true
+              if [ -n "$previous_image" ]; then
+                docker image rm "$previous_image" >/dev/null 2>&1 || true
+              fi
               echo "Deployment healthy: $IMAGE"
               exit 0
             fi
             if [ "$state" != running ] || [ "$health" = unhealthy ]; then
-              docker logs "$app_name" >&2 || true
+              docker inspect --format 'Container state={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "$app_name" >&2 || true
+              docker logs --tail 80 "$app_name" >&2 || true
               rollback
               exit 1
             fi
             sleep 5
           done
 
-          docker logs "$app_name" >&2 || true
+          docker inspect --format 'Container state={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "$app_name" >&2 || true
+          docker logs --tail 80 "$app_name" >&2 || true
           rollback
           echo "Container did not become healthy before the deployment timeout" >&2
           exit 1
@@ -202,13 +212,13 @@ jobs:
             exit 1
           fi
 
-          parameters=$(jq -nc --rawfile command "$command_file" '{commands: [$command]}')
+          parameters=$(jq -nc --rawfile command "$command_file" '{commands: [$command], executionTimeout: ["3600"]}')
           send_result=$(aws ssm send-command \
             --region "$AWS_REGION" \
             --document-name AWS-RunShellScript \
             --instance-ids "$instance_id" \
             --parameters "$parameters" \
-            --timeout-seconds 900 \
+            --timeout-seconds 1800 \
             --max-concurrency 1 \
             --max-errors 0 \
             --comment "Deploy ${IMAGE_TAG}" \
@@ -222,7 +232,7 @@ jobs:
             exit 1
           fi
 
-          for attempt in $(seq 1 90); do
+          for attempt in $(seq 1 720); do
             invocations=$(aws ssm list-command-invocations \
               --region "$AWS_REGION" \
               --command-id "$command_id" \

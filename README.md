@@ -79,7 +79,48 @@ The workflow AWS identity needs permission to push to the target ECR repository 
 
 No SSH key or inbound SSH rule is used by this workflow. Keep administrative access private and use Systems Manager Session Manager when interactive access is required.
 
-Before the first deployment, install Docker and AWS CLI on the EC2 instance and upload deployment assets to a private S3 bucket. Block public access and use server-side encryption. Set its name in the `DEPLOY_ASSETS_BUCKET` GitHub Actions secret. From the project directory in PowerShell, upload the local private config and model files (replace `YOUR_PRIVATE_BUCKET`):
+Before the first deployment, install Docker and AWS CLI on the EC2 instance. For common Linux AMIs, run the matching Docker install command through SSM Run Command (`AWS-RunShellScript`):
+
+```sh
+# Amazon Linux 2023
+sudo dnf install -y docker && sudo systemctl enable --now docker
+
+# Amazon Linux 2
+sudo amazon-linux-extras install docker -y && sudo systemctl enable --now docker
+
+# Ubuntu or Debian
+sudo apt-get update && sudo apt-get install -y docker.io && sudo systemctl enable --now docker
+```
+
+The EC2 instance role also needs ECR pull access. Add a policy like this to `SpermQualityEC2SSMRole`, replacing `<region>` and `<repository-name>` with the ECR region and `ECR_REPOSITORY` value:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ECRLogin",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PullApplicationImage",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:<region>:054886547187:repository/<repository-name>"
+    }
+  ]
+}
+```
+
+The deployment uses `docker login` and `docker pull` on the EC2 instance, so both Docker and these ECR permissions are required. AWS documents the ECR pull actions [here](https://docs.aws.amazon.com/AmazonECR/latest/userguide/ECR_on_ECS.html) and Docker installation for Amazon Linux [here](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-docker.html).
+
+Next, upload deployment assets to a private S3 bucket. Block public access and use server-side encryption. Set its name in the `DEPLOY_ASSETS_BUCKET` GitHub Actions secret. From the project directory in PowerShell, upload the local private config and model files (replace `YOUR_PRIVATE_BUCKET`):
 
 ```powershell
 aws s3 cp .env s3://YOUR_PRIVATE_BUCKET/.env --sse AES256
