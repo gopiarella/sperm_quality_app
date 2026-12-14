@@ -63,7 +63,7 @@ The example publishes only to the local host so a TLS reverse proxy can reach it
 
 ## GitHub Actions deployment to EC2
 
-`.github/workflows/deploy-ec2.yml` builds the image on pushes to `main` (or when manually started), pushes it to ECR under the commit SHA, then deploys through AWS Systems Manager Run Command. It targets the single running, SSM-online EC2 instance tagged `Application=sperm-quality-app`. Change the workflow branch if your default branch is named differently.
+`.github/workflows/deploy-ec2.yml` builds the image on pushes to `main` (or when manually started), pushes it to ECR under the commit SHA, then deploys through AWS Systems Manager Run Command. It discovers exactly one running EC2 instance tagged `Application=sperm-quality-app`, verifies that it is online in SSM, and sends the command to its verified instance ID. Change the workflow branch if your default branch is named differently.
 
 Add these as GitHub repository **Actions secrets**:
 
@@ -74,7 +74,7 @@ Add these as GitHub repository **Actions secrets**:
 | `AWS_REGION` | ECR region, such as `ap-south-1` |
 | `ECR_REPOSITORY` | Existing ECR repository name |
 
-The workflow AWS identity needs permission to push to the target ECR repository and `ecr:GetAuthorizationToken`, plus `ec2:DescribeInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand`, and `ssm:ListCommandInvocations` for deployment. Scope Systems Manager command access to `AWS-RunShellScript` and the instance tagged `Application=sperm-quality-app` where practical. The EC2 instance needs an instance profile with Systems Manager managed-node permissions and permission to pull from the ECR repository. The workflow does not copy AWS credentials to EC2. The instance must be running, SSM Agent must be online, and the instance must have network access to Systems Manager and ECR. SSM Run Command uses tag key/value targets to select managed nodes; the preflight reports separately when the EC2 tag is absent and when the tagged instance is not registered or online. See AWS docs for [Run Command tag targeting](https://docs.aws.amazon.com/systems-manager/latest/userguide/send-commands-multiple.html) and [managed node setup](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html).
+The workflow AWS identity needs permission to push to the target ECR repository and `ecr:GetAuthorizationToken`, plus `ec2:DescribeInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand`, and `ssm:ListCommandInvocations` for deployment. Scope Systems Manager command access to `AWS-RunShellScript` and the target instance where practical. The EC2 instance needs an instance profile with Systems Manager managed-node permissions and permission to pull from the ECR repository. The workflow does not copy AWS credentials to EC2. The instance must be running, SSM Agent must be online, and the instance must have network access to Systems Manager and ECR. After the tag-based EC2 lookup and online preflight, the workflow targets the exact EC2 instance ID; this avoids depending on SSM tag target resolution. See AWS docs for [Run Command instance ID targeting](https://docs.aws.amazon.com/systems-manager/latest/userguide/send-commands-multiple.html) and [managed node setup](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html).
 
 No SSH key or inbound SSH rule is used by this workflow. Keep administrative access private and use Systems Manager Session Manager when interactive access is required.
 

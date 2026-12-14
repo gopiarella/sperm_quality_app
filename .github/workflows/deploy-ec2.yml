@@ -183,7 +183,7 @@ jobs:
           send_result=$(aws ssm send-command \
             --region "$AWS_REGION" \
             --document-name AWS-RunShellScript \
-            --targets 'Key=tag:Application,Values=sperm-quality-app' \
+            --instance-ids "$instance_id" \
             --parameters "$parameters" \
             --timeout-seconds 900 \
             --max-concurrency 1 \
@@ -194,8 +194,8 @@ jobs:
           command_id=$(jq -r '.CommandId' <<< "$send_result")
           target_count=$(jq -r '.TargetCount' <<< "$send_result")
           if [[ "$target_count" != 1 ]]; then
-            echo "Expected one SSM managed node tagged Application=sperm-quality-app; SSM targeted $target_count in account $account_id, region $AWS_REGION." >&2
-            echo "Preflight found $instance_id with PingStatus=$ping_status. Check the EC2 tag and workflow IAM permissions." >&2
+            echo "Expected one SSM target ($instance_id); SSM targeted $target_count in account $account_id, region $AWS_REGION." >&2
+            echo "EC2 tag discovery and SSM online preflight passed. Check the workflow IAM permissions and SSM command target access." >&2
             exit 1
           fi
 
@@ -207,7 +207,7 @@ jobs:
               --output json)
             count=$(jq '.CommandInvocations | length' <<< "$invocations")
             if [[ "$count" -gt 1 ]]; then
-              echo "Expected one SSM target tagged Application=sperm-quality-app; found $count." >&2
+              echo "Expected one SSM target ($instance_id); found $count." >&2
               exit 1
             fi
             if [[ "$count" -eq 1 ]]; then
