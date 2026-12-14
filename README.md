@@ -73,16 +73,26 @@ Add these as GitHub repository **Actions secrets**:
 | `AWS_SECRET_ACCESS_KEY` | Matching IAM secret access key |
 | `AWS_REGION` | ECR region, such as `ap-south-1` |
 | `ECR_REPOSITORY` | Existing ECR repository name |
+| `DEPLOY_ASSETS_BUCKET` | Private S3 bucket containing the app `.env` and model weights |
 
-The workflow AWS identity needs permission to push to the target ECR repository and `ecr:GetAuthorizationToken`, plus `ec2:DescribeInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand`, and `ssm:ListCommandInvocations` for deployment. Scope Systems Manager command access to `AWS-RunShellScript` and the target instance where practical. The EC2 instance needs an instance profile with Systems Manager managed-node permissions and permission to pull from the ECR repository. The workflow does not copy AWS credentials to EC2. The instance must be running, SSM Agent must be online, and the instance must have network access to Systems Manager and ECR. After the tag-based EC2 lookup and online preflight, the workflow targets the exact EC2 instance ID; this avoids depending on SSM tag target resolution. See AWS docs for [Run Command instance ID targeting](https://docs.aws.amazon.com/systems-manager/latest/userguide/send-commands-multiple.html) and [managed node setup](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html).
+The workflow AWS identity needs permission to push to the target ECR repository and `ecr:GetAuthorizationToken`, plus `ec2:DescribeInstances`, `ssm:DescribeInstanceInformation`, `ssm:SendCommand`, and `ssm:ListCommandInvocations` for deployment. Scope Systems Manager command access to `AWS-RunShellScript` and the target instance where practical. The EC2 instance needs an instance profile with Systems Manager managed-node permissions, permission to pull from the ECR repository, and `s3:ListBucket`/`s3:GetObject` access limited to the deployment asset prefix. The workflow does not copy AWS credentials to EC2. The instance must be running, SSM Agent must be online, and the instance must have network access to Systems Manager, ECR, and S3. After the tag-based EC2 lookup and online preflight, the workflow targets the exact EC2 instance ID. See AWS docs for [Run Command instance ID targeting](https://docs.aws.amazon.com/systems-manager/latest/userguide/send-commands-multiple.html) and [managed node setup](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html).
 
 No SSH key or inbound SSH rule is used by this workflow. Keep administrative access private and use Systems Manager Session Manager when interactive access is required.
 
-Before the first deployment, install Docker and AWS CLI on the EC2 instance and prepare `/opt/sperm-quality-app/` with:
+Before the first deployment, install Docker and AWS CLI on the EC2 instance and upload deployment assets to a private S3 bucket. Block public access and use server-side encryption. Set its name in the `DEPLOY_ASSETS_BUCKET` GitHub Actions secret. From the project directory in PowerShell, upload the local private config and model files (replace `YOUR_PRIVATE_BUCKET`):
+
+```powershell
+aws s3 cp .env s3://YOUR_PRIVATE_BUCKET/sperm-quality-app/.env --sse AES256
+aws s3 cp detection_best.pt s3://YOUR_PRIVATE_BUCKET/sperm-quality-app/models/detection_best.pt --sse AES256
+aws s3 cp maskrcnn_sperm_latest.pth s3://YOUR_PRIVATE_BUCKET/sperm-quality-app/models/maskrcnn_sperm_latest.pth --sse AES256
+aws s3 cp HNT_best.pt s3://YOUR_PRIVATE_BUCKET/sperm-quality-app/models/HNT_best.pt --sse AES256
+```
+
+The workflow syncs these objects onto the EC2 host over its instance role before starting the container. It expects:
 
 - `.env` containing `APP_AUTH_USERNAME`, a unique `APP_AUTH_PASSWORD` (16+ characters), and any deployment-specific settings.
 - `models/` containing `detection_best.pt`, `maskrcnn_sperm_latest.pth`, and `HNT_best.pt`.
-- The workflow creates `data/uploads/`, `data/outputs/`, and `data/ultralytics/` and assigns them to UID 10001 (the container user).
+- It creates `data/uploads/`, `data/outputs/`, and `data/ultralytics/` and assigns them to UID 10001 (the container user).
 
 The `.env` file and all model weights must exist before deployment; the workflow reports each missing file separately. Keep `.env` private and ensure each model filename matches exactly.
 

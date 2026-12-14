@@ -64,12 +64,14 @@ jobs:
           AWS_REGION: ${{ secrets.AWS_REGION }}
           ECR_REGISTRY: ${{ steps.ecr.outputs.registry }}
           ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+          DEPLOY_ASSETS_BUCKET: ${{ secrets.DEPLOY_ASSETS_BUCKET }}
           IMAGE_TAG: ${{ github.sha }}
         shell: bash
         run: |
           set -Eeuo pipefail
           [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]
           [[ "$ECR_REPOSITORY" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]
+          [[ "$DEPLOY_ASSETS_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
           [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
           account_id=$(aws sts get-caller-identity --query Account --output text)
           image="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
@@ -77,6 +79,7 @@ jobs:
           {
             printf 'export AWS_REGION=%q\n' "$AWS_REGION"
             printf 'export ECR_REGISTRY=%q\n' "$ECR_REGISTRY"
+            printf 'export DEPLOY_ASSETS_BUCKET=%q\n' "$DEPLOY_ASSETS_BUCKET"
             printf 'export IMAGE=%q\n' "$image"
             cat <<'REMOTE_SCRIPT'
           # AWS-RunShellScript invokes commands through /bin/sh on Linux.
@@ -89,6 +92,10 @@ jobs:
           # Data is persistent writable runtime storage; create it on first deploy.
           mkdir -p "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
           chown 10001:10001 "$config_dir/data" "$config_dir/data/uploads" "$config_dir/data/outputs" "$config_dir/data/ultralytics"
+
+          # Keep credentials and large model weights outside the app image/repository.
+          aws s3 sync "s3://${DEPLOY_ASSETS_BUCKET}/sperm-quality-app/" "$config_dir/" --only-show-errors
+          chmod 600 "$config_dir/.env" 2>/dev/null || true
 
           missing=0
           if [ ! -f "$config_dir/.env" ]; then
