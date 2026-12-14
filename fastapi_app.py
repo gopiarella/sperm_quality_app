@@ -111,6 +111,12 @@ def _set_progress(job_id: str, message: str, progress: int, status: str):
         "timestamp": time.time()
     }
 
+def _output_url(job_id: str, file_path: str) -> str:
+    """Build a URL for a file under this job's output directory (Python 3.11 safe)."""
+    job_output_dir = os.path.join(OUTPUT_DIR, job_id)
+    relative_path = os.path.relpath(file_path, job_output_dir).replace("\\", "/")
+    return f"/outputs/{job_id}/{relative_path}"
+
 def process_video_async(video_path: str, job_dir: str, job_id: str):
     def progress_callback(message: str, percent: int):
         _set_progress(job_id, message, percent, "processing")
@@ -149,8 +155,8 @@ def index(request: Request, job_id: Optional[str] = None, completed: Optional[bo
         if job.get("status") == "completed":
             video_url = f"/outputs/{job_id}/{os.path.basename(job['video_path'])}"
             inference_url = f"/outputs/{job_id}/{os.path.basename(job['inference_video_path'])}"
-            json_url = f"/outputs/{job_id}/{os.path.relpath(job['json_path'], os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
-            csv_url = f"/outputs/{job_id}/{os.path.relpath(job['csv_path'], os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+            json_url = _output_url(job_id, job['json_path'])
+            csv_url = _output_url(job_id, job['csv_path'])
             morph_csv_url = None
             motility_csv_url = None
             trajectories_url = None
@@ -158,11 +164,11 @@ def index(request: Request, job_id: Optional[str] = None, completed: Optional[bo
             mtp = job.get("motility_csv_path")
             tjp = job.get("trajectories_json_path")
             if mcp and os.path.exists(mcp):
-                morph_csv_url = f"/outputs/{job_id}/{os.path.relpath(mcp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+                morph_csv_url = _output_url(job_id, mcp)
             if mtp and os.path.exists(mtp):
-                motility_csv_url = f"/outputs/{job_id}/{os.path.relpath(mtp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+                motility_csv_url = _output_url(job_id, mtp)
             if tjp and os.path.exists(tjp):
-                trajectories_url = f"/outputs/{job_id}/{os.path.relpath(tjp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+                trajectories_url = _output_url(job_id, tjp)
             return templates.TemplateResponse(
                 "index.html",
                 {
@@ -266,8 +272,8 @@ def get_results(job_id: str):
 
     video_url = f"/outputs/{job_id}/{os.path.basename(job['video_path'])}"
     inference_url = f"/outputs/{job_id}/{os.path.basename(job['inference_video_path'])}"
-    json_url = f"/outputs/{job_id}/{os.path.relpath(job['json_path'], os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
-    csv_url = f"/outputs/{job_id}/{os.path.relpath(job['csv_path'], os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+    json_url = _output_url(job_id, job['json_path'])
+    csv_url = _output_url(job_id, job['csv_path'])
 
     morph_csv_url = None
     motility_csv_url = None
@@ -276,11 +282,11 @@ def get_results(job_id: str):
     mtp = job.get("motility_csv_path")
     tjp = job.get("trajectories_json_path")
     if mcp and os.path.exists(mcp):
-        morph_csv_url = f"/outputs/{job_id}/{os.path.relpath(mcp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+        morph_csv_url = _output_url(job_id, mcp)
     if mtp and os.path.exists(mtp):
-        motility_csv_url = f"/outputs/{job_id}/{os.path.relpath(mtp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+        motility_csv_url = _output_url(job_id, mtp)
     if tjp and os.path.exists(tjp):
-        trajectories_url = f"/outputs/{job_id}/{os.path.relpath(tjp, os.path.join(OUTPUT_DIR, job_id)).replace('\\', '/')}"
+        trajectories_url = _output_url(job_id, tjp)
 
     return JSONResponse({
         "job_id": job_id,
