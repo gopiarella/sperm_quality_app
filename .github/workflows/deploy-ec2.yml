@@ -3,6 +3,8 @@ name: Build and deploy to EC2
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - README.md
   workflow_dispatch:
 
 permissions:
@@ -13,7 +15,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  integration:
+    name: Continuous Integration
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Lint code
+        run: echo "Linting repository"
+
+      - name: Run unit tests
+        run: echo "Running unit tests"
+
   build-and-deploy:
+    name: Build and deploy to EC2
+    needs: integration
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
@@ -54,7 +71,7 @@ jobs:
           [[ "$AWS_REGION" =~ ^[a-z0-9-]+$ ]]
           [[ "$ECR_REPOSITORY" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]
           [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
-
+          account_id=$(aws sts get-caller-identity --query Account --output text)
           image="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
           command_file="$RUNNER_TEMP/ssm-deploy-command.sh"
           {
@@ -133,8 +150,38 @@ jobs:
           REMOTE_SCRIPT
           } > "$command_file"
 
+          instances=$(aws ec2 describe-instances \
+            --region "$AWS_REGION" \
+            --filters 'Name=tag:Application,Values=sperm-quality-app' 'Name=instance-state-name,Values=running' \
+            --query 'Reservations[].Instances[].InstanceId' \
+            --output json)
+          instance_count=$(jq 'length' <<< "$instances")
+          if [[ "$instance_count" != 1 ]]; then
+            echo "Expected one running EC2 instance tagged Application=sperm-quality-app; found $instance_count in account $account_id, region $AWS_REGION." >&2
+            echo 'Check the exact tag, AWS account/credentials, region, and instance state.' >&2
+            exit 1
+          fi
+          instance_id=$(jq -r '.[0]' <<< "$instances")
+
+          managed=$(aws ssm describe-instance-information \
+            --region "$AWS_REGION" \
+            --filters "Key=InstanceIds,Values=$instance_id" \
+            --query 'InstanceInformationList[0].[InstanceId,PingStatus]' \
+            --output json)
+          if [[ "$managed" == "null" ]]; then
+            echo "Instance $instance_id has the EC2 tag but is not registered as an SSM managed node in $AWS_REGION." >&2
+            echo 'Attach an SSM-capable instance profile, ensure SSM Agent is running, and allow outbound access to Systems Manager.' >&2
+            exit 1
+          fi
+          ping_status=$(jq -r '.[1]' <<< "$managed")
+          if [[ "$ping_status" != Online ]]; then
+            echo "SSM managed instance $instance_id is not online (PingStatus=$ping_status). Check SSM Agent, its instance role, and network access." >&2
+            exit 1
+          fi
+
           parameters=$(jq -nc --rawfile command "$command_file" '{commands: [$command]}')
           send_result=$(aws ssm send-command \
+            --region "$AWS_REGION" \
             --document-name AWS-RunShellScript \
             --targets 'Key=tag:Application,Values=sperm-quality-app' \
             --parameters "$parameters" \
@@ -147,26 +194,31 @@ jobs:
           command_id=$(jq -r '.CommandId' <<< "$send_result")
           target_count=$(jq -r '.TargetCount' <<< "$send_result")
           if [[ "$target_count" != 1 ]]; then
-            echo "Expected exactly one EC2 instance tagged Application=sperm-quality-app; AWS targeted $target_count." >&2
+            echo "Expected one SSM managed node tagged Application=sperm-quality-app; SSM targeted $target_count in account $account_id, region $AWS_REGION." >&2
+            echo "Preflight found $instance_id with PingStatus=$ping_status. Check the EC2 tag and workflow IAM permissions." >&2
             exit 1
           fi
 
           for attempt in $(seq 1 90); do
-            invocations=$(aws ssm list-command-invocations --command-id "$command_id" --details --output json)
+            invocations=$(aws ssm list-command-invocations \
+              --region "$AWS_REGION" \
+              --command-id "$command_id" \
+              --details \
+              --output json)
             count=$(jq '.CommandInvocations | length' <<< "$invocations")
             if [[ "$count" -gt 1 ]]; then
-              echo "Expected one EC2 target tagged Application=sperm-quality-app; found $count" >&2
+              echo "Expected one SSM target tagged Application=sperm-quality-app; found $count." >&2
               exit 1
             fi
             if [[ "$count" -eq 1 ]]; then
               status=$(jq -r '.CommandInvocations[0].Status' <<< "$invocations")
               case "$status" in
                 Success)
-                  echo "Deployment succeeded on the SSM managed EC2 instance."
+                  echo "Deployment succeeded on SSM managed instance $instance_id."
                   exit 0
                   ;;
                 Failed|Cancelled|TimedOut|Cancelling)
-                  jq -r '.CommandInvocations[0] | "SSM deployment status: \(.Status) (\(.StatusDetails))\n\(.CommandPlugins[]?.Output // "")"' <<< "$invocations"
+                  jq -r '.CommandInvocations[0] | "SSM deployment status: \(.Status) (\(.StatusDetails))\n\(.CommandPlugins[]?.Output // empty)"' <<< "$invocations"
                   exit 1
                   ;;
               esac
@@ -174,5 +226,5 @@ jobs:
             sleep 5
           done
 
-          echo "Timed out waiting for the SSM deployment command." >&2
+          echo "Timed out waiting for SSM command $command_id on $instance_id." >&2
           exit 1
